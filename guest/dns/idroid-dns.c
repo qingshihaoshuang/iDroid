@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <stdarg.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -38,6 +40,24 @@ static int serve_queries(void);
 static void publish_service(void);
 
 enum { kRecheckSeconds = 10 };
+
+static void dns_log(const char* channel, const char* fmt, ...) {
+  struct timespec ts;
+  char when[32];
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+    when[0] = '\0';
+  } else {
+    struct tm tm;
+    if (localtime_r(&ts.tv_sec, &tm) == NULL) when[0] = '\0';
+    else strftime(when, sizeof when, "%H:%M:%S", &tm);
+  }
+  va_list args;
+  va_start(args, fmt);
+  fprintf(stderr, "idroid-dns: %s %s: ", when[0] ? when : "-", channel);
+  vfprintf(stderr, fmt, args);
+  fputc('\n', stderr);
+  va_end(args);
+}
 
 static void start_udp(void* unused) {
   (void)unused;
@@ -115,8 +135,11 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     uint32_t addresses[16] = {0};
     size_t len = sizeof addresses;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)q.host, q.host_len) || len < 4)
-      len = 0;
+    int syscall_error = sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)q.host, q.host_len);
+    if (syscall_error || len < 4) len = 0;
+    if (syscall_error) dns_log("dnssd", "resolve4 failed for %s: %s", q.host, strerror(errno));
+    else if (!len) dns_log("dnssd", "resolve4 returned no IPv4 address for %s", q.host);
+    else dns_log("dnssd", "resolve4 returned %zu IPv4 address(es) for %s", len / 4, q.host);
     xpc_object_t results = xpc_array_create(NULL, 0);
     if (q.want_svcb) add_record(results, q.name, 65, NULL);
     add_record(results, q.name, 28, NULL);
@@ -188,7 +211,15 @@ static void reply(struct Query* q) {
     uint32_t addresses[16];
     size_t size = sizeof addresses;
     name[name_len] = 0;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) size = 0;
+    int syscall_error = sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len);
+    if (syscall_error) {
+      size = 0;
+      dns_log("udp", "resolve4 failed for %s: %s", name, strerror(errno));
+    } else if (!size) {
+      dns_log("udp", "resolve4 returned no IPv4 address for %s", name);
+    } else {
+      dns_log("udp", "resolve4 returned %zu IPv4 address(es) for %s", size / 4, name);
+    }
     for (size_t i = 0; i < size / 4 && len + 16 <= sizeof out; ++i, ++count) {
       // The name is the question's (a pointer to offset 12), class IN, a minute.
       const uint8_t rr[12] = {0xc0, kDnsHeader, 0, 1, 0, 1, 0, 0, 0, kDnsTtl, 0, 4};
@@ -294,13 +325,18 @@ static void read_host_dns4(struct DnsServers* out) {
   memset(out, 0, sizeof *out);
   uint32_t raw[4] = {0, 0, 0, 0};
   size_t len = sizeof raw;
-  if (sysctlbyname("net.idroid.dns4", raw, &len, NULL, 0) != 0) return;
+  if (sysctlbyname("net.idroid.dns4", raw, &len, NULL, 0) != 0) {
+    dns_log("service", "dns4 sysctl failed: %s", strerror(errno));
+    return;
+  }
   size_t total = len / sizeof(uint32_t);
   for (size_t i = 0; i < total && out->count < 2; ++i) {
     uint32_t h = ntohl(raw[i]);
     if (h == 0 || (h >> 24) == 127) continue;
     out->addrs[out->count++].s_addr = raw[i];
   }
+  if (total == 0) dns_log("service", "dns4 returned no resolver addresses");
+  else dns_log("service", "dns4 selected %zu host IPv4 resolver(s)", out->count);
 }
 
 // 1 for a complete lease, 0 for no service. A failed snapshot (-1) must not
@@ -476,7 +512,7 @@ static enum ProxyReadStatus preferences_proxies(CFDictionaryRef doc, CFDictionar
                                ? CFDictionaryGetValue(network, CFSTR("Global")) : NULL;
   CFDictionaryRef ipv4 = global && CFGetTypeID(global) == CFDictionaryGetTypeID()
                              ? CFDictionaryGetValue(global, CFSTR("IPv4")) : NULL;
-  CFArrayRef order = ipv4 && CFGetTypeID(ipv4) == CFDictionaryGetTypeID()
+  CFArrayRef order = ipv4 && CFGetTypeID(ipv4) == CFArrayGetTypeID()
                          ? CFDictionaryGetValue(ipv4, CFSTR("ServiceOrder")) : NULL;
   if (!order || CFGetTypeID(order) != CFArrayGetTypeID()) return kProxyReadError;
   for (CFIndex i = 0; i < CFArrayGetCount(order); ++i) {
@@ -485,13 +521,13 @@ static enum ProxyReadStatus preferences_proxies(CFDictionaryRef doc, CFDictionar
     if (CFEqual(id, CFSTR("dev.idroid.en0"))) continue;
     CFDictionaryRef service = CFDictionaryGetValue(services, id);
     if (!service) continue;
-    if (CFGetTypeID(service) != CFDictionaryGetTypeID()) return kProxyReadError;
+    if (CFGetTypeID(service) != CFDictionaryGetTypeID()) continue;
     CFDictionaryRef iface = CFDictionaryGetValue(service, CFSTR("Interface"));
     if (!iface) continue;
-    if (CFGetTypeID(iface) != CFDictionaryGetTypeID()) return kProxyReadError;
+    if (CFGetTypeID(iface) != CFDictionaryGetTypeID()) continue;
     CFStringRef device = CFDictionaryGetValue(iface, CFSTR("DeviceName"));
     if (!device) continue;
-    if (CFGetTypeID(device) != CFStringGetTypeID()) return kProxyReadError;
+    if (CFGetTypeID(device) != CFStringGetTypeID()) continue;
     if (!CFEqual(device, CFSTR("en0"))) continue;
     CFDictionaryRef proxies = CFDictionaryGetValue(service, CFSTR("Proxies"));
     if (proxies && CFGetTypeID(proxies) != CFDictionaryGetTypeID()) return kProxyReadError;
@@ -651,10 +687,14 @@ static void publish_service(void) {
 #endif
     struct Lease now;
     int up = read_lease(&now);
-    if (up < 0) return;
+    if (up < 0) {
+      dns_log("service", "lease read failed; keeping existing service");
+      return;
+    }
     struct DnsServers dns;
     memset(&dns, 0, sizeof dns);
     if (up) read_host_dns4(&dns);
+    else dns_log("service", "en0 lease is unavailable; withdrawing en0 service");
     if (up == have &&
         (!up || (!memcmp(&now, &last, sizeof now) && !memcmp(&dns, &last_dns, sizeof dns) &&
                  still_published(store, &dns)))) {
