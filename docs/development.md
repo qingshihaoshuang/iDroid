@@ -68,6 +68,21 @@ and executed from there with its own `--scratch` directory (`run-as` is permitte
 files in the app's data directory even though the app process itself cannot), so testing a
 kernel change requires no APK rebuild.
 
+### DNS bridge diagnostics
+
+`guest/dns/idroid-dns.c` publishes the synthetic `en0` service and answers both lookup paths:
+Network.framework DNS-SD `getaddrinfo` requests and local RFC 1035 UDP queries. Its stderr
+prefixes are tagged `dnssd`, `udp`, or `service`:
+
+- `resolve4 failed` — the Android resolver sysctl rejected the lookup; record `errno`.
+- `resolve4 returned no IPv4 address` — the resolver answered, but had no A record for the host.
+- `dns4 sysctl failed` or `dns4 returned no resolver addresses` — the host DNS configuration could not be read.
+- `lease read failed` / `en0 lease is unavailable` — no usable guest `en0` lease was published.
+
+When triaging a missing app connection, first separate DNS failure from a later TLS, Apple
+service, or device-identity failure. The bridge currently reports IPv4 answers only; an IPv6-only
+host or record set still needs separate diagnosis.
+
 ### Running without a device (`IDROID_TARGET=local`)
 
 On an arm64 Linux machine (a server, a CI runner) the guest tests run directly:
@@ -83,8 +98,8 @@ IDROID_TARGET=local scripts/test-guest.sh
   system, the app and the GPU scripts still take a device.
 - The NDK has no arm64 Linux host build and the guest tests need the iOS SDK, so
   `build/android/ikernel`, `build/guest/` and `build/host/locktest` are usually built on
-  another machine and copied over; the scripts run them as they are. `fwprep` is built on
-  the machine itself (Go and a C compiler).
+  another machine and copied over; the scripts run them as they are. `fwprep` is built on the
+  machine itself (Go and a C compiler).
 - `run.sh` first ends the processes still running `work/local/ikernel` from an earlier run;
   nothing else of the user's is touched.
 
@@ -103,13 +118,15 @@ IDROID_TARGET=local scripts/test-guest.sh
 
 Build [mac-app-probe](../spikes/mac-app-probe.m) with the command at the top of the file.
 Run it in Terminal inside the logged-in Mac guest. A standalone `--scratch` process doesn't
-have the user's Launch Services database. Pass the app path, or omit it for Safari.
+have the user's Launch Services database. Pass it as the second argument after restarting the
+guest to check that the old reference resolves before the new lookup. Use the value from the
+same installation.
 
 The probe compares the registered app with the specified bundle and checks whether Finder's
 directory enumeration and a file reference can both reach its executable. For Safari it also
-reports the HTTPS handler without opening a page or changing the default browser. Save the
+reports the HTTPS handler without opening a page or going through the default browser. Save the
 `reference=` value and pass it as the second argument after restarting the guest to check that
-the old reference resolves before the new lookup. Use the value from the same installation.
+old reference resolves before the new lookup. Use the value from the same installation.
 
 ## `ikernel` CLI options
 
@@ -126,16 +143,16 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | `--probe-after N` | Delay `--probe` activation until `N` traps have elapsed |
 | `--poke ADDR=INSN` | Patch a 32-bit instruction at a guest address |
 | `--panel-port N` | TCP port on `127.0.0.1` for the panel link, and `N + 1` for the audio link (default `27042`; `0` disables both; the app passes `0`) |
-| `--panel-socket PATH`, `--audio-socket PATH` | Unix sockets for the panel and audio links, beside TCP if both are given; clients must be ikernel's user. The app passes `files/panel.sock` and `files/audio.sock` (the watch's under `files/watch/`); overriding them in `ikernel.args` moves only ikernel's end, not the app's |
+| `--panel-socket PATH`, `--audio-socket PATH` | Unix sockets for the panel and audio links, beside TCP if both are given; clients must be ikernel's user. The app passes `files/panel.sock` and `files/audio.sock` (the watch's under `files/watch/`); overriding them in `ikernel.args` moves only ikernel's end, not the app |
 | `--bluetooth-socket PATH` | [Bluetooth discovery, pairing and GATT](architecture.md#bluetooth-discovery-pairing-and-gatt) on iPhone14,7 (24B156). The panel supplies its private socket on Android 12+ with BLE. Use the iOS Bluetooth switch. A command-line kernel needs a separate socket server. |
-| `--dynamic-island activities\|always` | iPhone only: iOS shows its own Dynamic Island (Live Activities, compact and expanded) where the iPhone 14 has its notch. Its idle pill is black from the display's gain map, which the framebuffer does not carry: with `activities` the island shows only while a Live Activity runs; `always` also draws the idle pill via SpringBoard's `SBAlwaysRenderSystemApertureFillOnGPU` in `/private/var/Managed Preferences/mobile/com.apple.springboard.plist`, managed by `fwprep` (`fwprep job -island-fill yes\|no` in the app and `scripts/boot-gpu.sh`, `fwprep data -island-fill yes\|no\|keep` via `scripts/boot.sh` and `scripts/run.sh`; direct `ikernel` callers run `fwprep job -island-fill yes\|no` before booting) while preserving `SBDontLockEver` and any other keys (boots without `always` remove only that key). The device tree's `product` node gets an `island-notch-location` (MobileGestalt's `DeviceSupportsDynamicIsland`) and the `artwork-device-subtype` and `display-corner-radius` of the island iPhone whose screen in points is nearest the panel's (`kernel/gen/island_phones.inc`, generated from Xcode's simulator device types by `tools/gen_island_phones.py` for the firmware's iOS), from which UIKit takes the screen's shape. A firmware made for an island iPhone has its island without the option, its shape fitted the same way. Settings → Display → Dynamic Island (Off, With Live Activities, Always) passes it. Takes effect at boot; turning it on or off drops MobileGestalt's cache |
+| `--dynamic-island activities\|always` | iPhone only: iOS shows its own Dynamic Island (Live Activities, compact and expanded) where the iPhone 14 has its notch. Its idle pill is black from the display's gain map, which the framebuffer does not carry: with `activities` the island shows only while a Live Activity runs; `always` also draws the idle pill via SpringBoard's `SBAlwaysRenderSystemApertureFillOnGPU` in `/private/var/Managed Preferences/mobile/com.apple.springboard.plist`, managed by `fwprep` (`fwprep job -island-fill yes\|no` in the app and `scripts/boot-gpu.sh`, `fwprep data -island-fill yes\|no\|keep` via `scripts/boot.sh` and `scripts/run.sh`; direct `ikernel` callers run `fwprep job -island-fill yes\|no` before booting) while preserving `SBDontLockEver` and any other keys (boots without `always` remove only that key). The device tree's `product` node gets an `island-notch-location` (MobileGestalt's `DeviceSupportsDynamicIsland`) and the `artwork-device-subtype` and `display-corner-radius` of the island iPhone whose screen in points is nearest the panel's (`kernel/gen/island_phones.inc`, generated from Xcode's simulator device types by `tools/gen_island_phones.py` for the firmware's iOS), from which UIKit takes the screen's shape. A firmware made for an island iPhone has its own option in the Settings → Display → Dynamic Island (Off, With Live Activities, Always) and passes it. Takes effect at boot; turning it on or off drops MobileGestalt's cache |
 | `--avc-decoder` | Experimental [Android AVC decoder](../spikes/avplayer/README.md) for VideoToolbox on the app's iPhone and macOS guests. Off by default. |
-| `--hevc-decoder` | Experimental [Android HEVC decoder](../spikes/avplayer/README.md#exercise-hevc) for the same guests, including supported macOS Aerial movies. Off by default. |
+| `--hevc-decoder` | Experimental [Android HEVC decoder](../spikes/avplayer/README.md#exercise-hevc) for the same guests, including supported macOS Aerial movies. |
 | `--vp9-decoder`, `--av1-decoder` | Experimental [macOS video playback](../spikes/avplayer/README.md#macos-video-playback) through Android hardware. Off by default. Each decoder flag can be used independently. |
 | `--pacga-trap` | On a core without PAuth, keep emulating every `pacga` in the SIGILL handler instead of rewriting the cache's trapping sites to stubs ([pacga.md](pacga.md)); for A/B measurements |
 | `--scratch DIR` | Separate directory for this run's shared arena, allowing a guest run beside a booted system on the same root |
-| `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | Hardware rendering ([gpu/README.md](../gpu/README.md)): GPU host socket; programs excluded from GPU; replay device answers from a record with no host |
-| `--refresh HZ` | Panel refresh rate (default `60`): sets Core Animation's display beat for the boot, read from the argument once at startup. The Android app also requests that rate for its window and panel layer, and it moves those requests with battery saver while the guest runs (60 Hz with saver on, back to the guest's own rate with saver off). The guest's own beat stays at the boot value until reboot, which is the capped peak whether saver was on at boot or not. While saver is on the guest may pace above the 60 Hz panel until saver turns off |
+| `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | Hardware rendering ([gpu/README.md](../gpu/README.md)): GPU host socket; programs excluded from GPU; `--gpu-record FILE` |
+| `--refresh HZ` | Panel refresh rate (default `60`): sets Core Animation's display beat for the boot, read once at startup from the argument once at startup. The Android app also requests that rate for its window and panel layer, and it moves those requests with battery saver while the guest runs (60 Hz with saver on, back to the guest's own rate with saver off). The guest's own beat stays at the boot value until reboot, which is the capped peak whether saver was on at boot or not. While saver is on the guest may pace above the 60 Hz panel until saver turns off |
 | `--home-cores` | Opt-in Home Screen latency experiment. From a primary touch until the next SwapBegin, lift, cancel or 80 ms deadline, try to run SpringBoard's main thread on the faster CPUs in its existing mask. Requires at least two allowed faster CPUs. This reacts to touches even inside an app and may cost power. Compare Home to App Library and back separately after idle. Omit the flag to restore normal scheduling. |
 | `--adaptive-phase` | Experimental hardware rendering on Android 13+. Use Android frame deadlines and buffer readiness to adjust the phase reported to Core Animation. Requires a matching app and GPU host. Falls back to measured latch timing without usable feedback. A fixed `--glass-lead US` or `--no-frame-pace` disables it. With `--log frames`, compare `frame phase:` slack and coverage with `frame info:` lead and measured latch lead. |
 | `--glass-lead US` | Experiments with the phase of Core Animation's beat under hardware rendering. The display's frame info tells iOS when each swap reached the glass, less the lead Android's compositor took the frame by (measured per frame, about 10 ms on a 60 Hz panel), so the beat falls where the compositor takes a frame and a frame has a whole refresh to make the next one. This option takes a fixed lead in microseconds off instead (`0`: the beat falls on the panel's refresh itself). `--log frames` prints each report (`frame info: swap N on the glass ...`) |
