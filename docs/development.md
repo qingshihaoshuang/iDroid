@@ -80,8 +80,9 @@ prefixes are tagged `dnssd`, `udp`, or `service`:
 - `lease read failed` / `en0 lease is unavailable` — no usable guest `en0` lease was published.
 
 When triaging a missing app connection, first separate DNS failure from a later TLS, Apple
-service, or device-identity failure. The bridge currently reports IPv4 answers only; an IPv6-only
-host or record set still needs separate diagnosis.
+service, or device-identity failure. The bridge currently reports IPv4 answers only; when
+only AAAA/IPv6-only answers exist for a host, the diagnostics log that boundary explicitly
+so an A-only lookup is not confused with a broken resolver.
 
 ### Running without a device (`IDROID_TARGET=local`)
 
@@ -118,15 +119,15 @@ IDROID_TARGET=local scripts/test-guest.sh
 
 Build [mac-app-probe](../spikes/mac-app-probe.m) with the command at the top of the file.
 Run it in Terminal inside the logged-in Mac guest. A standalone `--scratch` process doesn't
-have the user's Launch Services database. Pass it as the second argument after restarting the
-guest to check that the old reference resolves before the new lookup. Use the value from the
+have the user's Launch Services database. Pass it as the second argument after restarting
+the guest to check that the old reference resolves before the new lookup. Use the value from the
 same installation.
 
 The probe compares the registered app with the specified bundle and checks whether Finder's
 directory enumeration and a file reference can both reach its executable. For Safari it also
 reports the HTTPS handler without opening a page or going through the default browser. Save the
 `reference=` value and pass it as the second argument after restarting the guest to check that
-old reference resolves before the new lookup. Use the value from the same installation.
+old reference resolves before the new lookup.
 
 ## `ikernel` CLI options
 
@@ -140,19 +141,19 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | `--guest-env K=V` | Add an environment variable to traced programs (`OS_ACTIVITY_DT_MODE=1` routes `os_log` to `stderr`) |
 | `--system-env K=V` | Add an environment variable to every program, whatever `--only` names (the app passes the GPU's settings this way, so tracing a few programs leaves rendering alone) |
 | `--probe ADDR[:HITS[:REG:OFF[:OFF2]]]` | Log registers (and optional memory dereference) when execution hits a guest address |
-| `--probe-after N` | Delay `--probe` activation until `N` traps have elapsed |
+| `--probe-after N` | Delay `--probe` activation until N traps have elapsed |
 | `--poke ADDR=INSN` | Patch a 32-bit instruction at a guest address |
-| `--panel-port N` | TCP port on `127.0.0.1` for the panel link, and `N + 1` for the audio link (default `27042`; `0` disables both; the app passes `0`) |
-| `--panel-socket PATH`, `--audio-socket PATH` | Unix sockets for the panel and audio links, beside TCP if both are given; clients must be ikernel's user. The app passes `files/panel.sock` and `files/audio.sock` (the watch's under `files/watch/`); overriding them in `ikernel.args` moves only ikernel's end, not the app |
+| `--panel-port N` | TCP port on `127.0.0.1` for the panel link, and `N + 1` for the audio link (default `27042`; `0` disables both; the app passes the `0`) |
+| `--panel-socket PATH`, `--audio-socket PATH` | Unix sockets for the panel and audio links, beside TCP if both are given; clients must be ikernel's user. The app passes `files/panel.sock` and `files/audio.sock`; the watch's under `files/watch/`); overriding them in `ikernel.args` moves only ikernel's end, not the app |
 | `--bluetooth-socket PATH` | [Bluetooth discovery, pairing and GATT](architecture.md#bluetooth-discovery-pairing-and-gatt) on iPhone14,7 (24B156). The panel supplies its private socket on Android 12+ with BLE. Use the iOS Bluetooth switch. A command-line kernel needs a separate socket server. |
 | `--dynamic-island activities\|always` | iPhone only: iOS shows its own Dynamic Island (Live Activities, compact and expanded) where the iPhone 14 has its notch. Its idle pill is black from the display's gain map, which the framebuffer does not carry: with `activities` the island shows only while a Live Activity runs; `always` also draws the idle pill via SpringBoard's `SBAlwaysRenderSystemApertureFillOnGPU` in `/private/var/Managed Preferences/mobile/com.apple.springboard.plist`, managed by `fwprep` (`fwprep job -island-fill yes\|no` in the app and `scripts/boot-gpu.sh`, `fwprep data -island-fill yes\|no\|keep` via `scripts/boot.sh` and `scripts/run.sh`; direct `ikernel` callers run `fwprep job -island-fill yes\|no` before booting) while preserving `SBDontLockEver` and any other keys (boots without `always` remove only that key). The device tree's `product` node gets an `island-notch-location` (MobileGestalt's `DeviceSupportsDynamicIsland`) and the `artwork-device-subtype` and `display-corner-radius` of the island iPhone whose screen in points is nearest the panel's (`kernel/gen/island_phones.inc`, generated from Xcode's simulator device types by `tools/gen_island_phones.py` for the firmware's iOS), from which UIKit takes the screen's shape. A firmware made for an island iPhone has its own option in the Settings → Display → Dynamic Island (Off, With Live Activities, Always) and passes it. Takes effect at boot; turning it on or off drops MobileGestalt's cache |
 | `--avc-decoder` | Experimental [Android AVC decoder](../spikes/avplayer/README.md) for VideoToolbox on the app's iPhone and macOS guests. Off by default. |
 | `--hevc-decoder` | Experimental [Android HEVC decoder](../spikes/avplayer/README.md#exercise-hevc) for the same guests, including supported macOS Aerial movies. |
-| `--vp9-decoder`, `--av1-decoder` | Experimental [macOS video playback](../spikes/avplayer/README.md#macos-video-playback) through Android hardware. Off by default. Each decoder flag can be used independently. |
+| `--vp9-decoder`, `--av1-decoder` | Experimental [macOS video playback](../spikes/avplayer/README.md) through Android hardware. Off by default. Each decoder flag can be used independently. |
 | `--pacga-trap` | On a core without PAuth, keep emulating every `pacga` in the SIGILL handler instead of rewriting the cache's trapping sites to stubs ([pacga.md](pacga.md)); for A/B measurements |
 | `--scratch DIR` | Separate directory for this run's shared arena, allowing a guest run beside a booted system on the same root |
 | `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | Hardware rendering ([gpu/README.md](../gpu/README.md)): GPU host socket; programs excluded from GPU; `--gpu-record FILE` |
-| `--refresh HZ` | Panel refresh rate (default `60`): sets Core Animation's display beat for the boot, read once at startup from the argument once at startup. The Android app also requests that rate for its window and panel layer, and it moves those requests with battery saver while the guest runs (60 Hz with saver on, back to the guest's own rate with saver off). The guest's own beat stays at the boot value until reboot, which is the capped peak whether saver was on at boot or not. While saver is on the guest may pace above the 60 Hz panel until saver turns off |
+| `--refresh HZ` | Panel refresh rate (default `60`): sets Core Animation's display beat for the boot, read once at startup from the argument once at startup. The Android app also requests that rate for its window and panel layer, and it moves those requests with battery saver while the guest runs (60 Hz with saver on, back to the guest's own rate with saver on). The guest's own beat stays at the boot value until reboot, which is the capped peak whether saver was on at boot or not. While saver is on, the guest may pace above the 60 Hz panel until saver turns off |
 | `--home-cores` | Opt-in Home Screen latency experiment. From a primary touch until the next SwapBegin, lift, cancel or 80 ms deadline, try to run SpringBoard's main thread on the faster CPUs in its existing mask. Requires at least two allowed faster CPUs. This reacts to touches even inside an app and may cost power. Compare Home to App Library and back separately after idle. Omit the flag to restore normal scheduling. |
 | `--adaptive-phase` | Experimental hardware rendering on Android 13+. Use Android frame deadlines and buffer readiness to adjust the phase reported to Core Animation. Requires a matching app and GPU host. Falls back to measured latch timing without usable feedback. A fixed `--glass-lead US` or `--no-frame-pace` disables it. With `--log frames`, compare `frame phase:` slack and coverage with `frame info:` lead and measured latch lead. |
 | `--glass-lead US` | Experiments with the phase of Core Animation's beat under hardware rendering. The display's frame info tells iOS when each swap reached the glass, less the lead Android's compositor took the frame by (measured per frame, about 10 ms on a 60 Hz panel), so the beat falls where the compositor takes a frame and a frame has a whole refresh to make the next one. This option takes a fixed lead in microseconds off instead (`0`: the beat falls on the panel's refresh itself). `--log frames` prints each report (`frame info: swap N on the glass ...`) |
@@ -163,9 +164,9 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 **Panel link (port `27042`):** served by `backboardd` once it starts (roughly 20 seconds
 into a boot; connecting earlier hangs waiting for the listener). Serves multiple clients at
 once. A system booted from the shell (`scripts/boot.sh`) serves it on TCP. The app's system
-serves it only on its private socket (`files/panel.sock`), which `adb forward` cannot
-reach; for `tools/panel.py` add `--panel-port 27042` to `files/ikernel.args` (one option
-per line) and restart iOS, which opens TCP as well.
+serves it only on its private socket (`files/panel.sock`), which `adb forward` cannot reach; for
+`tools/panel.py` add `--panel-port 27042` to `files/ikernel.args` (one option per line)
+and restart iOS, which opens TCP as well.
 
 ```sh
 adb forward tcp:27042 tcp:27042
@@ -213,11 +214,8 @@ host scripts. To add a new patch to the shared cache:
 
 ## Profiling helpers
 
-- `scripts/guest-ps.sh` — runs on device; lists live guest processes with host PID, name,
-  CPU ticks, and thread count.
-- `scripts/sample-guest.sh NAME [TICKS] [WAIT_SECONDS]` — runs on device (requires root /
-  `su 0`); waits until guest process `NAME` exceeds `TICKS`, then captures a 3-second
-  `simpleperf` CPU call-graph profile.
+- `scripts/guest-ps.sh` — runs on device; lists live guest processes with host PID, name, CPU ticks, and the thread count.
+- `scripts/sample-guest.sh NAME [TICKS] [WAIT_SECONDS]` — runs on device (requires root / `su 0`); waits until the guest process `NAME` exceeds `TICKS`, then captures a 3-second `simpleperf` CPU call-graph profile.
 
 ## Things that cost time (debugging pitfalls)
 
@@ -257,23 +255,23 @@ host scripts. To add a new patch to the shared cache:
 - **IOKit services of packages (experimental):** a package can publish an IOKit service
   that its own daemon answers. Its manifest, a property list in
   `/var/jb/Library/idroid/IOKitServices/`, names the class (`IOClass`), the Unix socket under
-  `/var/jb` the daemon listens on (`Socket`) and, if wanted, `IOUserClientClass` and other
-  `Properties` (`tools/fwprep/iokitsvc.go`). The same `fwprep job -packages` makes of the
+  `/var/jb` the daemon listens on (`Socket`) and, if wanted, a `IOUserClientClass`
+  and other `Properties` (`tools/fwprep/iokitsvc.go`). The same `fwprep job -packages` makes of the
   manifests `/System/Library/Caches/idroid/package-services.bin`, and `ikernel --sileo` adds
   the services under `IOResources` and passes what a client asks of one (open, methods with
   scalars and structures, close) to the daemon; `kernel/iokit_package.h` has what crosses the
   socket. Not passed on: asynchronous methods, notifications, mapped memory, traps. A class
   the system already has is left out, and a daemon that is not there or does not answer in
-  ten seconds gives the client an error. `files/fwprep-job.log` names each service taken
-  and each left out. A manifest may also list, under `LaunchDaemons`, labels of the
-  firmware's jobs that `fwprep` disables for want of the service (`launchdDisabledLabels`
-  in `tools/fwprep/launchd.go`): with the service they are in launchd's cache again, started
-  on demand, and no other job can be named. Such a daemon was disabled because its clients
+  ten seconds gives the client an error. `files/fwprep-job.log` names each service taken and
+  each left out. A manifest may also list, under `LaunchDaemons`, labels of the firmware's jobs that
+  `fwprep` disables for want of the service (`launchdDisabledLabels` in
+  `tools/fwprep/launchd.go`): with the service they are in launchd's cache again, started on
+  demand, and no other job can be named. Such a daemon was disabled because its clients
   wait on it without end when what it needs is missing, so a service that does not answer
   it brings that back.
 - **Tweaks in daemons (experimental):** with tweak injection on, `ikernel` loads the
   injector into SpringBoard and the apps, and into the daemons a tweak's filter names
-  under `Executables`. The same `fwprep job -packages` lists those names in
+  under `Executables`. The same `fwprep job -packages` lists those names in the
   `/System/Library/Caches/idroid/tweak-daemons`, which `ikernel` reads when it starts, so
   a tweak installed later reaches a daemon at the next boot. Never `launchd` or iDroid's own
   daemons. A daemon that crashes three times with tweaks starts without them until the next
