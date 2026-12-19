@@ -138,8 +138,13 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
     int syscall_error = sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)q.host, q.host_len);
     if (syscall_error || len < 4) len = 0;
     if (syscall_error) dns_log("dnssd", "resolve4 failed for %s: %s", q.host, strerror(errno));
-    else if (!len) dns_log("dnssd", "resolve4 returned no IPv4 address for %s", q.host);
-    else dns_log("dnssd", "resolve4 returned %zu IPv4 address(es) for %s", len / 4, q.host);
+    else if (!len) {
+      dns_log("dnssd", "resolve4 returned no IPv4 address for %s", q.host);
+      // The host resolver may select IPv6-only nameservers or return AAAA answers; this bridge
+      // still advertises only IPv4. Record that boundary here so an A-only lookup is not
+      // confused with a broken resolver.
+      dns_log("dnssd", "no IPv4 record for %s; AAAA/IPv6-only answers are not bridged", q.host);
+    } else dns_log("dnssd", "resolve4 returned %zu IPv4 address(es) for %s", len / 4, q.host);
     xpc_object_t results = xpc_array_create(NULL, 0);
     if (q.want_svcb) add_record(results, q.name, 65, NULL);
     add_record(results, q.name, 28, NULL);
@@ -217,6 +222,7 @@ static void reply(struct Query* q) {
       dns_log("udp", "resolve4 failed for %s: %s", name, strerror(errno));
     } else if (!size) {
       dns_log("udp", "resolve4 returned no IPv4 address for %s", name);
+      dns_log("udp", "no IPv4 record for %s; AAAA/IPv6-only answers are not bridged", name);
     } else {
       dns_log("udp", "resolve4 returned %zu IPv4 address(es) for %s", size / 4, name);
     }
