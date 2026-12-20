@@ -200,10 +200,16 @@ final class Kernel {
             saveMacPanelSpec(c, macPanelSpec);
         }
         String islandOverride = device == Device.PHONE ? BootStats.dynamicIslandOverride(extra) : null;
+        String islandConfigured = panelPrefs.getString(DYNAMIC_ISLAND, "off");
         String islandMode = device == Device.PHONE
-                ? BootStats.resolveDynamicIslandMode(panelPrefs.getString(DYNAMIC_ISLAND, "off"), extra)
+                ? BootStats.resolveDynamicIslandMode(islandConfigured, extra)
                 : "off";
         boolean islandFill = "always".equals(islandMode);
+        if (device == Device.PHONE) {
+            Log.i(TAG, "Dynamic Island: configured=" + islandConfigured + ", override="
+                    + (islandOverride == null ? "none" : islandOverride) + ", effective="
+                    + islandMode + ", fill=" + islandFill);
+        }
         // Guest file staging, fwprep helpers, and locale sync touch different paths from gpu-host
         // startup; overlap them on a worker thread and join before reading camera/Sileo state.
         Runnable guestPrep = () -> {
@@ -268,6 +274,9 @@ final class Kernel {
             if (!"off".equals(islandMode) && islandOverride == null) {
                 cmd.add("--dynamic-island");
                 cmd.add(islandMode);
+                Log.i(TAG, "Dynamic Island: passing --dynamic-island " + islandMode + " to ikernel");
+            } else if (islandOverride != null) {
+                Log.i(TAG, "Dynamic Island: ikernel.args override kept; not adding --dynamic-island");
             }
         }
         if (cpuDisplay) {
