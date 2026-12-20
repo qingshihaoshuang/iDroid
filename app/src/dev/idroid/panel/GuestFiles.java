@@ -413,7 +413,7 @@ final class GuestFiles {
             if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("no " + f.getParent());
             String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                     + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-                    + "<plist version=\"1.0\">\n<dict>\n\t<key>" + key + "</key>\n\t<false/>\n</dict>\n</plist>\n";
+                    + "<plist version=\"1.0\"><dict>\n\t<key>" + key + "</key>\n\t<false/>\n</dict></plist>\n";
             File fresh = new File(f.getPath() + ".new");
             try (OutputStream out = new FileOutputStream(fresh)) {
                 out.write(plist.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -445,6 +445,7 @@ final class GuestFiles {
             if (islandFill != null) {
                 command.add("-island-fill");
                 command.add(islandFill);
+                Log.i(TAG, "Dynamic Island fill: fwprep job -island-fill " + islandFill);
             }
             Process p = new ProcessBuilder(command)
                     .redirectErrorStream(true)
@@ -452,6 +453,7 @@ final class GuestFiles {
                     .start();
             if (!BootWait.exited(p, 30)) p.destroy();
             else if (p.exitValue() != 0) Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
+            else Log.i(TAG, "Dynamic Island fill: fwprep job exited " + p.exitValue());
         } catch (IOException e) {
             Log.w(TAG, "cannot register guest daemons", e);
         } catch (InterruptedException e) {
