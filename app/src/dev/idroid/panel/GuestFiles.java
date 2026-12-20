@@ -239,7 +239,7 @@ final class GuestFiles {
                 try {
                     if (download.isStopped() || !root.isDirectory()) return;
                     if (!cryptexesDir.isDirectory() && !cryptexesDir.mkdirs()) return;
-                    if (!backfillDir.isDirectory() && !backfillDir.mkdirs()) return;
+                    if (!backfillDir.isDirectory() && !backfillDir.mkdir()) return;
                     download.fetchMemberResumable(member, stagedDmg);
                 } catch (IOException e) {
                     if (!download.isStopped() || download.isTimedOut())
