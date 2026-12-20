@@ -239,7 +239,7 @@ final class GuestFiles {
                 try {
                     if (download.isStopped() || !root.isDirectory()) return;
                     if (!cryptexesDir.isDirectory() && !cryptexesDir.mkdirs()) return;
-                    if (!backfillDir.isDirectory() && !backfillDir.mkdir()) return;
+                    if (!backfillDir.isDirectory() && !backfillDir.mkdirs()) return;
                     download.fetchMemberResumable(member, stagedDmg);
                 } catch (IOException e) {
                     if (!download.isStopped() || download.isTimedOut())
@@ -411,9 +411,9 @@ final class GuestFiles {
         try {
             if (f.exists() && new String(readAll(f), java.nio.charset.StandardCharsets.ISO_8859_1).contains(key)) return;
             if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("no " + f.getParent());
-            String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-                    + "<plist version=\"1.0\">\n<dict>\n\t<key>" + key + "</key>\n\t<false/>\n</dict>\n</plist>\n";
+            String plist = "<?xml version="1.0" encoding="UTF-8"?>\n"
+                    + "<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n"
+                    + "<plist version="1.0">\n<dict>\n\t<key>" + key + "</key>\n\t<false/>\n</dict>\n</plist>\n";
             File fresh = new File(f.getPath() + ".new");
             try (OutputStream out = new FileOutputStream(fresh)) {
                 out.write(plist.getBytes(java.nio.charset.StandardCharsets.UTF_8));
