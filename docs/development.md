@@ -18,6 +18,37 @@ scripts/boot.sh [options]   # boot iOS as adb's shell user, outside the app (boo
 scripts/sym.sh 0x18053efd8  # resolve a guest address in the firmware's shared cache
 ```
 
+## App Store and Apple services diagnostic boundary
+
+The network diagnostics in the app distinguish three ordinary guest stages: whether `en0` has an
+IPv4 address, whether libc resolves `example.com.`, and whether one HTTPS HEAD request to
+`https://example.com/` completes. They do not by themselves prove that the App Store, Apple ID,
+iCloud, FairPlay, device attestation, or payments are usable.
+
+When the App Store still cannot connect, check the layers in order:
+
+1. **Local network.** The existing report first shows whether Android has a validated network, VPN
+   or private DNS, and then whether the guest `en0` address exists.
+2. **Guest DNS.** A failed `example.com.` lookup points at the guest DNS bridge (`guest/dns`),
+   not specifically at Apple services. A passing general lookup does not test Apple's resolver or
+   CDN domain set.
+3. **Guest HTTPS reachability.** The existing HEAD request reports timeout, TLS/certificate
+   failure, an HTTP non-2xx response, or a plain reachability failure. It uses no cookies,
+   credentials, or cache and declines redirects.
+4. **App Store service daemons.** `tools/fwprep/launchd.go` keeps `com.apple.amsaccountsd`,
+   `com.apple.appstored`, `com.apple.itunesstored`, and `com.apple.jetpackassetd` available on
+   demand. If one of these is missing or crash-loops, capture its guest process and log before
+   changing launchd labels.
+5. **FairPlay and identity.** The installer refuses App Store encrypted Mach-O binaries that
+   still carry `LC_ENCRYPTION_INFO_64` with a cryptid; only decrypted/sideloadable IPA files can
+   be installed there. Apple ID, iCloud, Keychain restoration, attestation, and payment signing
+   depend on the firmware's Secure Enclave/device-identity chain that this Android-compatible
+   guest cannot reproduce. Do not describe a network ping as fixing those layers.
+
+A useful App Store diagnostic change should keep the existing report format and add a separate
+Apple-domain stage only when the app can label its result and preserve the older three-stage
+report. Do not add account cookies, credentials, or a FairPlay decryption path to this helper.
+
 ## Installing an unsigned IPA that needs an app group
 
 An unsigned IPA has no signed entitlements to tell the installer which shared container
@@ -83,8 +114,8 @@ IDROID_TARGET=local scripts/test-guest.sh
   system, the app and the GPU scripts still take a device.
 - The NDK has no arm64 Linux host build and the guest tests need the iOS SDK, so
   `build/android/ikernel`, `build/guest/` and `build/host/locktest` are usually built on
-  another machine and copied over; the scripts run them as they are. `fwprep` is built on
-  the machine itself (Go and a C compiler).
+  another machine and copied over; the scripts run them as they are. `fwprep` is built on the
+  machine itself (Go and a C compiler).
 - `run.sh` first ends the processes still running `work/local/ikernel` from an earlier run;
   nothing else of the user's is touched.
 
@@ -109,7 +140,7 @@ The probe compares the registered app with the specified bundle and checks wheth
 directory enumeration and a file reference can both reach its executable. For Safari it also
 reports the HTTPS handler without opening a page or changing the default browser. Save the
 `reference=` value and pass it as the second argument after restarting the guest to check that
-the old reference resolves before the new lookup. Use the value from the same installation.
+the old reference resolves before the new lookup.
 
 ## `ikernel` CLI options
 
@@ -134,7 +165,7 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | `--vp9-decoder`, `--av1-decoder` | Experimental [macOS video playback](../spikes/avplayer/README.md#macos-video-playback) through Android hardware. Off by default. Each decoder flag can be used independently. |
 | `--pacga-trap` | On a core without PAuth, keep emulating every `pacga` in the SIGILL handler instead of rewriting the cache's trapping sites to stubs ([pacga.md](pacga.md)); for A/B measurements |
 | `--scratch DIR` | Separate directory for this run's shared arena, allowing a guest run beside a booted system on the same root |
-| `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | Hardware rendering ([gpu/README.md](../gpu/README.md)): GPU host socket; programs excluded from GPU; replay device answers from a record with no host |
+| `--gpu SOCKET`, `--gpu-not PROG` | Hardware rendering ([gpu/README.md](../gpu/README.md)): GPU host socket; programs excluded from GPU; replay device answers from a record with no host |
 | `--refresh HZ` | Panel refresh rate (default `60`): sets Core Animation's display beat for the boot, read from the argument once at startup. The Android app also requests that rate for its window and panel layer, and it moves those requests with battery saver while the guest runs (60 Hz with saver on, back to the guest's own rate with saver off). The guest's own beat stays at the boot value until reboot, which is the capped peak whether saver was on at boot or not. While saver is on the guest may pace above the 60 Hz panel until saver turns off |
 | `--home-cores` | Opt-in Home Screen latency experiment. From a primary touch until the next SwapBegin, lift, cancel or 80 ms deadline, try to run SpringBoard's main thread on the faster CPUs in its existing mask. Requires at least two allowed faster CPUs. This reacts to touches even inside an app and may cost power. Compare Home to App Library and back separately after idle. Omit the flag to restore normal scheduling. |
 | `--adaptive-phase` | Experimental hardware rendering on Android 13+. Use Android frame deadlines and buffer readiness to adjust the phase reported to Core Animation. Requires a matching app and GPU host. Falls back to measured latch timing without usable feedback. A fixed `--glass-lead US` or `--no-frame-pace` disables it. With `--log frames`, compare `frame phase:` slack and coverage with `frame info:` lead and measured latch lead. |
@@ -146,9 +177,9 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 **Panel link (port `27042`):** served by `backboardd` once it starts (roughly 20 seconds
 into a boot; connecting earlier hangs waiting for the listener). Serves multiple clients at
 once. A system booted from the shell (`scripts/boot.sh`) serves it on TCP. The app's system
-serves it only on its private socket (`files/panel.sock`), which `adb forward` cannot
-reach; for `tools/panel.py` add `--panel-port 27042` to `files/ikernel.args` (one option
-per line) and restart iOS, which opens TCP as well.
+serves it only on its private socket (`files/panel.sock`), which `adb forward` cannot reach;
+for `tools/panel.py` add `--panel-port 27042` to `files/ikernel.args` (one option per line) and
+restart iOS, which opens TCP as well.
 
 ```sh
 adb forward tcp:27042 tcp:27042
