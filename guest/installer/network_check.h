@@ -30,6 +30,15 @@ static BOOL guestInterfaceUp(void) {
   return up;
 }
 
+static BOOL resolveHost(const char *name) {
+  struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *answer = NULL;
+  int err = getaddrinfo(name, NULL, &hints, &answer);
+  BOOL found = !err && answer && answer->ai_addr && answer->ai_family == AF_INET &&
+               ((struct sockaddr_in *)answer->ai_addr)->sin_addr.s_addr;
+  if (answer) freeaddrinfo(answer);
+  return found;
+}
+
 static char httpsResult(NSURLResponse *response, NSError *error) {
   if ([error.domain isEqual:NSURLErrorDomain]) {
     if (error.code == NSURLErrorTimedOut) return 'T';
@@ -39,6 +48,27 @@ static char httpsResult(NSURLResponse *response, NSError *error) {
   if (error || ![response isKindOfClass:NSHTTPURLResponse.class]) return '-';
   NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
   return status >= 200 && status < 300 ? '+' : 'H';
+}
+
+static void finishOnce(int fd, char code) {
+  static dispatch_semaphore_t done;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ done = dispatch_semaphore_create(1); });
+  if (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW)) return;
+  write(fd, &code, 1);
+  close(fd);
+  dispatch_semaphore_signal(done);
+}
+
+static void headRequest(NSURLSession *session, NSString *host, void (^reply)(char)) {
+  NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", host]];
+  NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+  req.HTTPMethod = @"HEAD";
+  [req setValue:@"iDroid" forHTTPHeaderField:@"User-Agent"];
+  [req setValue:@"*" forHTTPHeaderField:@"Accept-Language"];
+  [[session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    reply(httpsResult(response, error));
+  }] resume];
 }
 
 // 每次检查只打开一次结果文件。即使 Android 超时后重试，迟到的写入也只会落到旧文件。
@@ -54,8 +84,7 @@ static void checkNetwork(void) {
     return;
   }
   void (^finish)(char) = ^(char code) {
-    write(fd, &code, 1);
-    close(fd);
+    finishOnce(fd, code);
     dispatch_semaphore_signal(idle);
   };
   // Do not block the control FIFO or the IPA installer on the guest resolver.
@@ -63,15 +92,14 @@ static void checkNetwork(void) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     @autoreleasepool {
       write(fd, guestInterfaceUp() ? "+" : "-", 1);
-      struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *answer = NULL;
-      int err = getaddrinfo("example.com.", NULL, &hints, &answer);
-      BOOL found = !err && answer && answer->ai_addr && answer->ai_family == AF_INET &&
-                   ((struct sockaddr_in *)answer->ai_addr)->sin_addr.s_addr;
-      if (answer) freeaddrinfo(answer);
+      BOOL generalDns = resolveHost("example.com.");
       if (NSProcessInfo.processInfo.systemUptime - start >= 10) { finish('T'); return; }
       // URLSession can resolve through Network.framework even when libc fails.
       // 'D' keeps HTTPS pending. Older helpers ended the report with '-' instead.
-      write(fd, found ? "+" : "D", 1);
+      write(fd, generalDns ? "+" : "D", 1);
+      BOOL storeDns = resolveHost("itunes.apple.com.");
+      write(fd, storeDns ? "+" : "D", 1);
+
       NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
       config.HTTPCookieStorage = nil;
       config.HTTPShouldSetCookies = NO;
@@ -81,13 +109,8 @@ static void checkNetwork(void) {
       config.timeoutIntervalForResource = 10;
       NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:[IDroidNetworkCheck new]
                                                        delegateQueue:nil];
-      NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/"]];
-      req.HTTPMethod = @"HEAD";
-      [req setValue:@"iDroid" forHTTPHeaderField:@"User-Agent"];
-      [req setValue:@"*" forHTTPHeaderField:@"Accept-Language"];
-      [[session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        finish(httpsResult(response, error));
-      }] resume];
+      headRequest(session, @"example.com", ^(char code) { finishOnce(fd, code); });
+      headRequest(session, @"itunes.apple.com", ^(char code) { finishOnce(fd, code); });
       [session finishTasksAndInvalidate];
     }
   });
